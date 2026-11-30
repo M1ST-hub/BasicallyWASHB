@@ -1,73 +1,95 @@
 using Unity.Netcode;
+using Unity.Netcode.Components;
 using UnityEngine;
 using static GameManager;
 
 public class Target : NetworkBehaviour
 {
-    public int health;
-    public HealthBar healthBar; // Reference to the HealthBar script
+    public int health; // Read-only mirror of Health so you can watch it in the Inspector
+    public HealthBar healthBar; // The HUD bar. Only your own player drives it.
     public int maxHealth = 100; // Maximum health
     public GameManager gm;
     public GameMode currentGameMode;
     public TeamColor currentTeamColor;
-    
 
-
-    private void OnEnable()
-    {
-        // Ensure healthBar is assigned when player/healthbar exists
-        if (healthBar == null)
-        {
-            healthBar = FindFirstObjectByType<HealthBar>();
-        }
-
-        // If healthBar is still null here, log an error (optional)
-        if (healthBar == null)
-        {
-            Debug.LogError("HealthBar is not assigned or found!");
-        }
-    }
+    // The host is the only one that changes this; it syncs to every player automatically.
+    // (Before, every machine kept its own separate copy of each player's health.)
+    public NetworkVariable<int> Health = new NetworkVariable<int>(100);
 
     public void Start()
     {
         // GameManager reference (assumes GameManager exists in the scene)
-        gm = GameObject.Find("GameManager").GetComponent<GameManager>();
-
-        // Ensure health is initialized correctly
-        health = maxHealth;
-
-        // Make sure healthBar is found/assigned before using it
-        if (healthBar != null)
-        {
-            healthBar.SetMaxHealth(maxHealth);
-            healthBar.SetHealth(health);
-        }
+        gm = GameManager.Instance;
     }
 
-    [Rpc(SendTo.Everyone)]
+    public override void OnNetworkSpawn()
+    {
+        if (IsServer)
+            Health.Value = maxHealth;
+
+        Health.OnValueChanged += OnHealthChanged;
+
+        // Only your own player should drive the HUD health bar. Before, every player
+        // on your screen grabbed the same bar, so it showed whoever got hit last.
+        if (IsOwner)
+        {
+            if (healthBar == null)
+                healthBar = FindFirstObjectByType<HealthBar>();
+
+            if (healthBar == null)
+                Debug.LogError("HealthBar is not assigned or found!");
+            else
+                healthBar.SetMaxHealth(maxHealth);
+        }
+
+        OnHealthChanged(Health.Value, Health.Value);
+    }
+
+    public override void OnNetworkDespawn()
+    {
+        Health.OnValueChanged -= OnHealthChanged;
+    }
+
+    private void OnHealthChanged(int previous, int current)
+    {
+        health = current;
+
+        if (IsOwner && healthBar != null)
+            healthBar.SetHealth(current);
+    }
+
+    // Anyone can call this (e.g. the shooter's Bullet). It runs only on the host,
+    // which applies the damage and syncs the new health to everyone.
+    [Rpc(SendTo.Server)]
     public void TakeDamageRpc(int amount)
     {
-
-        if (Timer.gameStart == false)
+        if (gm == null || !gm.GameStarted.Value)
         {
+            Debug.Log($"[Damage] Ignored {amount} damage to {name}: the match hasn't started yet.");
             return; // Ignore damage if the game hasn't started
         }
 
-        health -= amount;
-        health = Mathf.Clamp(health, 0, maxHealth); // Clamp health between 0 and max
-        if (healthBar != null)
-        {
-            healthBar.SetHealth(health);
-        }
-        if (health <= 0)
+        int newHealth = Mathf.Clamp(Health.Value - amount, 0, maxHealth); // Clamp health between 0 and max
+        Debug.Log($"[Damage] {name} took {amount} damage: {Health.Value} -> {newHealth}");
+        Health.Value = newHealth;
+
+        if (newHealth <= 0)
         {
             Die();
         }
     }
 
-    public void Respawn(GameObject player)
+    // Moves this player to a new position on every machine.
+    // The server picks the spot and calls this; only the side that controls this
+    // player's NetworkTransform actually applies it, and the result syncs to everyone else.
+    [Rpc(SendTo.Everyone)]
+    public void TeleportRpc(Vector3 position, Quaternion rotation)
     {
-        Rigidbody rb = player.GetComponentInChildren<Rigidbody>();
+        NetworkTransform nt = GetComponent<NetworkTransform>();
+        if (nt != null && !nt.CanCommitToTransform)
+            return;
+
+        Rigidbody rb = GetComponentInChildren<Rigidbody>();
         if (rb != null)
         {
             // Stop momentum
@@ -75,20 +97,38 @@ public class Target : NetworkBehaviour
             rb.angularVelocity = Vector3.zero;
         }
 
+        if (nt != null)
+            nt.Teleport(position, rotation, transform.localScale);
+        else
+            transform.SetPositionAndRotation(position, rotation);
+
+        if (rb != null)
+        {
+            rb.position = position;
+            rb.rotation = rotation;
+        }
+    }
+
+    public void Respawn(GameObject player)
+    {
+        // Only the server picks the respawn point, so everyone agrees on where it is.
+        if (!IsServer) return;
+
         // Safe spawn with a slight upward offset to ensure grounded check will work
         Vector3 restartPosition = GameManager.Instance.endPoints[Random.Range(0, GameManager.Instance.endPoints.Length)].transform.position + Vector3.up * 1f;
-        player.transform.position = restartPosition;
-
-        // Reset rotation if needed
-        player.transform.rotation = Quaternion.identity;
+        player.GetComponent<Target>().TeleportRpc(restartPosition, Quaternion.identity);
 
         Debug.Log("Respawned");
     }
 
 
-    
+
     public void Die()
     {
-         Respawn(this.gameObject);
+        if (!IsServer) return;
+
+        Debug.Log($"[Damage] {name} died.");
+        Health.Value = maxHealth; // Back to full health for the next life
+        Respawn(this.gameObject);
     }
 }

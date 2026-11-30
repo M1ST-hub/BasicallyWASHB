@@ -8,84 +8,85 @@ public class Timer : NetworkBehaviour
     [SerializeField] float remainingTime;
 
     public GameManager gm;
-    static public bool gameStart;
+
+    // Server-only flag: remembers that a game just ended so the post-game timer knows to restart.
     static public bool gameEnd;
-    static public bool isSpawned;
+
     public bool preGameTimer;
     public bool postGameTimer;
     public bool gameInProgress;
 
     public NetworkVariable<float> Clock = new NetworkVariable<float>();
 
-    private void Start()
-    {
+    // Stops the server from firing the end-of-timer logic more than once.
+    private bool finished;
 
-        gm = GameObject.Find("GameManager").GetComponent<GameManager>();
-    }
-
-    // Update is called once per frame
     void Update()
     {
-        if (isSpawned == true)
-            CountdownRpc();
-    }
+        // Only the server counts down. Clients just display Clock as it syncs to them.
+        // (This used to be an RPC sent by every player every frame, which made the
+        // timer run faster for each extra player in the lobby.)
+        if (!IsServer || !IsSpawned || finished)
+            return;
 
-    [Rpc(SendTo.Everyone)]
-    private void CountdownRpc()
-    {
-
-        //countdown timer
-        if (Clock.Value > 0 && IsServer)
-            Clock.Value -= Time.deltaTime;
-        //stop timer at 0
-        else if (Clock.Value < 1 && IsServer)
+        if (Clock.Value > 0)
         {
-            Clock.Value = 0;
-
-            if (preGameTimer == true && gameStart == false)
-            {
-                gm.GameStartRpc();
-                NetworkObject.Destroy(gameObject);
-            }
-            else if (preGameTimer == false && postGameTimer == false && gameInProgress == true)
-            {
-                gameInProgress = false;
-                gm.GameEndRpc();
-                gameEnd = true;
-                NetworkObject.Destroy(gameObject);
-            }
-            else if (postGameTimer == true && gameEnd == true)
-            {
-                gameEnd = false;
-                gm.GameRestartRpc();
-                NetworkObject.Destroy(gameObject);
-            }
-
+            Clock.Value = Mathf.Max(0, Clock.Value - Time.deltaTime);
+            return;
         }
 
+        finished = true;
 
+        Debug.Log($"[Game] {name} reached 0 (pre-game: {preGameTimer}, in-game: {gameInProgress}, post-game: {postGameTimer}, GameStarted: {gm.GameStarted.Value})");
+
+        if (preGameTimer && !gm.GameStarted.Value)
+        {
+            gm.GameStartRpc();
+        }
+        else if (!preGameTimer && !postGameTimer && gameInProgress)
+        {
+            gameInProgress = false;
+            gameEnd = true;
+            gm.GameEndRpc();
+        }
+        else if (postGameTimer && gameEnd)
+        {
+            gameEnd = false;
+            gm.GameRestartRpc();
+        }
+
+        NetworkObject.Despawn(true);
     }
 
     public override void OnNetworkSpawn()
     {
+        gm = GameManager.Instance;
+
+        // Parent the timer under this player's own Canvas. Netcode can't sync parenting to a
+        // Canvas (it has no NetworkObject), so every player does it locally. That's also why
+        // Auto Object Parent Sync is turned off on the timer prefabs.
+        if (gm != null && gm.canvas != null)
+        {
+            transform.SetParent(gm.canvas.transform, false);
+            var rect = GetComponent<RectTransform>();
+            rect.localRotation = Quaternion.identity;
+            rect.anchoredPosition = new Vector2(0, -170);
+        }
+
         Clock.OnValueChanged += OnStateChange;
-
-        isSpawned = true;
-
 
         if (IsServer)
         {
-            Clock.Value = 20;
-
-            if (gameInProgress == true) 
-            {
-                Clock.Value = 180; 
-            }
-            else if (gameEnd == true)
-            {
+            if (postGameTimer)
                 Clock.Value = 5;
-            }
+            else if (gameInProgress)
+                Clock.Value = 180;
+            else
+                Clock.Value = 20;
         }
+
+        // Show the starting time right away instead of waiting for the first change.
+        UpdateText(Clock.Value);
     }
 
     public override void OnNetworkDespawn()
@@ -95,9 +96,13 @@ public class Timer : NetworkBehaviour
 
     public void OnStateChange(float previous, float current)
     {
-        int minutes = Mathf.FloorToInt(Clock.Value / 60);
-        int seconds = Mathf.FloorToInt(Clock.Value % 60);
-        timerText.text = string.Format("{0:00}:{1:00}", minutes, seconds);
+        UpdateText(current);
     }
 
+    private void UpdateText(float time)
+    {
+        int minutes = Mathf.FloorToInt(time / 60);
+        int seconds = Mathf.FloorToInt(time % 60);
+        timerText.text = string.Format("{0:00}:{1:00}", minutes, seconds);
+    }
 }

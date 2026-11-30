@@ -25,10 +25,10 @@ public class Bullet : MonoBehaviour
         RaycastHit hit;
         if (Physics.Raycast(cam.transform.position, cam.transform.forward, out hit, range))
         {
-            Debug.Log(hit.transform.name);
+            // Look on the hit object and its parents, in case the collider is on a child of the player.
+            Target target = hit.collider.GetComponentInParent<Target>();
 
-            Target target = hit.transform.GetComponent<Target>();
-
+            Debug.Log($"[Damage] Shot hit {hit.collider.name}" + (target != null ? $" (player {target.name})" : " (not a player)"));
 
             if (target != null)
             {

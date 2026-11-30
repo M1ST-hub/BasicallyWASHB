@@ -1,5 +1,4 @@
-    using System.Collections.Generic;
-using TMPro;
+using System.Collections.Generic;
 using Unity.Netcode;
 using UnityEngine;
 
@@ -11,7 +10,7 @@ public class GameManager : NetworkBehaviour
     public GameObject[] yellowSpawns;
     public GameObject[] greenSpawns;
     public GameObject[] endPoints;
-    
+
 
 
     [Header("Timers")]
@@ -19,18 +18,22 @@ public class GameManager : NetworkBehaviour
     public GameObject preGameTimer;
     public GameObject postGameTimer;
     public GameObject canvas;
-    public bool isGameStarted = false;
+    
+
+    // Synced to every player, so clients know the match has started too
+    // (e.g. Target uses it to decide whether damage counts). Only the server writes it.
+    public NetworkVariable<bool> GameStarted = new NetworkVariable<bool>(false);
 
     private GameObject timmy;
     private GameObject playTime;
     private GameObject endTimer;
 
-    public enum  GameMode
+    public enum GameMode
     {
-       TeamDeathmatch,
-       CaptureTheFlag,
-       KingOfTheHill,
-       Dual
+        TeamDeathmatch,
+        CaptureTheFlag,
+        KingOfTheHill,
+        Dual
     }
 
     public enum TeamColor
@@ -59,7 +62,6 @@ public class GameManager : NetworkBehaviour
 
     void Start()
     {
-        Timer.gameStart = false;
         Timer.gameEnd = false;
         //NetworkManager.Singleton.OnClientConnectedCallback += PlayerJoined;
     }
@@ -75,108 +77,85 @@ public class GameManager : NetworkBehaviour
     {
 
 
-        if (!IsServer) return; // Only the server should control position changes
+        if (!IsServer) return; // Only the server decides where everyone spawns
+
+        // Mark the match as started first, so a problem moving one player can't stop the match from starting.
+        if (IsOwner)
+        {
+            GameStarted.Value = true;
+        }
+        
+        Debug.Log("[Game] Match started (GameStarted = true).");
 
         GetPlayers();
 
         int colorIndex = 0; // Start with the first color
         foreach (GameObject player in players)
         {
-
-            //if (!player.GetComponent<NetworkObject>().IsOwner) continue;
-
-            Rigidbody rb = player.GetComponentInChildren<Rigidbody>();
-            if (rb != null)
+            try
             {
-                // Stop momentum
-                rb.linearVelocity = Vector3.zero;
-                rb.angularVelocity = Vector3.zero;
+                Target target = player.GetComponent<Target>();
+                TeamColor team = (TeamColor)colorIndex;
+
+                target.currentGameMode = GameMode.Dual; // Set the game mode for the player
+                target.currentTeamColor = team; // Set the team color for the player
+
+                // Pick a spawn point for this player's team. Use the team *before* moving to the
+                // next color, so a Red player actually spawns at a Red spawn.
+                GameObject[] spawns = GetSpawnsFor(team);
+                Vector3 spawnPosition = spawns[Random.Range(0, spawns.Length)].transform.position + Vector3.up * 1f; // Slight upward offset so the grounded check works
+
+                colorIndex = (colorIndex + 1) % System.Enum.GetValues(typeof(TeamColor)).Length; // Move to the next color
+
+                // Ask whichever side controls this player's movement to teleport it.
+                // (Setting transform.position here only ever moved the host's own player.)
+                target.TeleportRpc(spawnPosition, Quaternion.identity);
+
+                Debug.Log($"[Game] Spawning {player.name} at {spawnPosition}, Team: {team}");
             }
-
-            Debug.Log(player, player);
-
-            player.GetComponent<Target>().currentGameMode = GameMode.Dual; // Set the game mode for the player
-            player.GetComponent<Target>().currentTeamColor = (TeamColor)colorIndex; // Set the team color for the player
-            colorIndex = (colorIndex + 1) % System.Enum.GetValues(typeof(TeamColor)).Length; // Move to the next color
-
-            Vector3 spawnPosition = Vector3.zero; // Default spawn position
-
-            if (colorIndex == (int)TeamColor.Red)
+            catch (System.Exception e)
             {
-                 spawnPosition = redSpawns[Random.Range(0, redSpawns.Length)].transform.position + Vector3.up * 1f;
+                Debug.LogError($"[Game] Couldn't move {player.name} to a spawn point: {e}");
             }
-            else if (colorIndex == (int)TeamColor.Blue)
-            {
-                 spawnPosition = blueSpawns[Random.Range(0, blueSpawns.Length)].transform.position + Vector3.up * 1f;
-            }
-            else if (colorIndex == (int)TeamColor.Green)
-            {
-                 spawnPosition = greenSpawns[Random.Range(0, greenSpawns.Length)].transform.position + Vector3.up * 1f;
-            }
-            else if (colorIndex == (int)TeamColor.Yellow)
-            {
-                 spawnPosition = yellowSpawns[Random.Range(0, yellowSpawns.Length)].transform.position + Vector3.up * 1f;
-                // Safe spawn with a slight upward offset to ensure grounded check will work
-            }
-                
-
-            if(player.GetComponent<NetworkObject>().IsOwner)
-            {
-                player.transform.position = spawnPosition;
-                player.transform.rotation = Quaternion.identity;
-            }
-
-            // Reset rotation if needed
-           
-
-            // Optional debug
-            Debug.Log($"Spawned {player.name} at {player.transform.localPosition}, Team: {colorIndex}");
-
-            Debug.Log("Set player spawn position to: " + spawnPosition);
         }
 
         //Destroy(timmy);
 
-        if (IsServer)
-            SpawnGameTimerRpc();
-
-        Timer.gameStart = true;
+        SpawnGameTimerRpc();
 
         Debug.Log("GameStart");
+    }
+
+    private GameObject[] GetSpawnsFor(TeamColor team)
+    {
+        switch (team)
+        {
+            case TeamColor.Red: return redSpawns;
+            case TeamColor.Blue: return blueSpawns;
+            case TeamColor.Green: return greenSpawns;
+            default: return yellowSpawns;
+        }
     }
 
 
     [Rpc(SendTo.Everyone)]
     public void GameEndRpc()
     {
-        if (!IsServer) return; // Only the server should control position changes
+        if (!IsServer) return; // Only the server controls position changes
 
         GetPlayers();
 
         foreach (GameObject player in players)
         {
-            Rigidbody rb = player.GetComponentInChildren<Rigidbody>();
-            if (rb != null)
-            {
-                // Stop momentum
-                rb.linearVelocity = Vector3.zero;
-                rb.angularVelocity = Vector3.zero;
-            }
-
             // Safe spawn with a slight upward offset to ensure grounded check will work
             Vector3 endPosition = endPoints[Random.Range(0, endPoints.Length)].transform.position + Vector3.up * 1f;
-            player.transform.position = endPosition;
+            player.GetComponent<Target>().TeleportRpc(endPosition, Quaternion.identity);
 
-            // Reset rotation if needed
-            player.transform.rotation = Quaternion.identity;
-
-            // Optional debug
-            Debug.Log($"Spawned {player.name} at {endPosition}");
+            Debug.Log($"Spawning {player.name} at {endPosition}");
         }
 
         //Destroy(playTime);
-        if (IsServer)
-            SpawnPostGameTimerRpc();
+        SpawnPostGameTimerRpc();
 
         Debug.Log("GameEnd");
     }
@@ -184,51 +163,40 @@ public class GameManager : NetworkBehaviour
     [Rpc(SendTo.Everyone)]
     public void GameRestartRpc()
     {
-        if (!IsServer) return; // Only the server should control position changes
+        if (!IsServer) return; // Only the server controls position changes
 
         GetPlayers();
 
         foreach (GameObject player in players)
         {
-            Rigidbody rb = player.GetComponentInChildren<Rigidbody>();
-            if (rb != null)
-            {
-                // Stop momentum
-                rb.linearVelocity = Vector3.zero;
-                rb.angularVelocity = Vector3.zero;
-            }
-
             // Safe spawn with a slight upward offset to ensure grounded check will work
             Vector3 restartPosition = endPoints[Random.Range(0, endPoints.Length)].transform.position + Vector3.up * 1f;
-            player.transform.position = restartPosition;
+            player.GetComponent<Target>().TeleportRpc(restartPosition, Quaternion.identity);
 
-            // Reset rotation if needed
-            player.transform.rotation = Quaternion.identity;
-
-            // Optional debug
-            Debug.Log($"Spawned {player.name} at {restartPosition}");
+            Debug.Log($"Spawning {player.name} at {restartPosition}");
         }
 
-        //Destroy(endTimer);
-        if (IsServer)
-            SpawnTimerRpc();
+        GameStarted.Value = false;
+        Debug.Log("[Game] Back to pre-game (GameStarted = false).");
 
-        Timer.gameStart = false;
+        //Destroy(endTimer);
+        SpawnTimerRpc();
 
         Debug.Log("Game Restarted");
     }
 
 
 
-  
+
 
     private void GetPlayers()
     {
         players.Clear();
         foreach (NetworkClient client in NetworkManager.Singleton.ConnectedClientsList)
         {
+            if (client.PlayerObject == null) continue; // Player still loading in
             players.Add(client.PlayerObject.gameObject);
-            Debug.Log ("Added player: " + client.PlayerObject.gameObject.name);
+            Debug.Log("Added player: " + client.PlayerObject.gameObject.name);
         }
     }
 
@@ -245,18 +213,17 @@ public class GameManager : NetworkBehaviour
         // NetworkManager.ConnectedClientsIds;
     }
 
+    // The timers attach themselves to each player's Canvas in Timer.OnNetworkSpawn,
+    // so the server only needs to create and spawn them here.
+
     [Rpc(SendTo.Everyone)]
     public void SpawnTimerRpc()
     {
-
         if (IsServer)
         {
-            timmy = Instantiate(preGameTimer, preGameTimer.transform.localPosition, Quaternion.identity, canvas.transform);
+            timmy = Instantiate(preGameTimer);
             timmy.GetComponent<NetworkObject>().Spawn();
-            timmy.transform.SetParent(canvas.transform);
-            timmy.transform.GetComponent<RectTransform>().anchoredPosition = new Vector3(0, -170, 0);
         }
-
     }
 
     [Rpc(SendTo.Everyone)]
@@ -264,12 +231,9 @@ public class GameManager : NetworkBehaviour
     {
         if (IsServer)
         {
-            playTime = Instantiate(gameTimer, gameTimer.transform.localPosition, Quaternion.identity, canvas.transform);
+            playTime = Instantiate(gameTimer);
             playTime.GetComponent<NetworkObject>().Spawn();
-            playTime.transform.SetParent(canvas.transform);
-            playTime.transform.GetComponent<RectTransform>().anchoredPosition = new Vector3(0, -170, 0);
         }
-
     }
 
     [Rpc(SendTo.Everyone)]
@@ -277,10 +241,8 @@ public class GameManager : NetworkBehaviour
     {
         if (IsServer)
         {
-            endTimer = Instantiate(postGameTimer, postGameTimer.transform.localPosition, Quaternion.identity, canvas.transform);
+            endTimer = Instantiate(postGameTimer);
             endTimer.GetComponent<NetworkObject>().Spawn();
-            endTimer.transform.SetParent(canvas.transform);
-            endTimer.transform.GetComponent<RectTransform>().anchoredPosition = new Vector3(0, -170, 0);
         }
     }
 

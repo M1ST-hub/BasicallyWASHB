@@ -85,6 +85,8 @@ MonoBehaviour:
   gm: {fileID: 0}
   currentGameMode: 0
   currentTeamColor: 0
+  Health:
+    m_InternalValue: 100
 --- !u!114 &5412003092147325599
 MonoBehaviour:
   m_ObjectHideFlags: 0
