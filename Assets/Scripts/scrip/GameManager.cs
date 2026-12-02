@@ -97,8 +97,8 @@ public class GameManager : NetworkBehaviour
                 Target target = player.GetComponent<Target>();
                 TeamColor team = (TeamColor)colorIndex;
 
-                target.currentGameMode = GameMode.Dual; // Set the game mode for the player
-                target.currentTeamColor = team; // Set the team color for the player
+                target.GameModeNet.Value = GameMode.Dual; // Set the game mode for the player (synced to everyone)
+                target.TeamColorNet.Value = team; // Set the team color for the player (synced to everyone)
 
                 // Pick a spawn point for this player's team. Use the team *before* moving to the
                 // next color, so a Red player actually spawns at a Red spawn.
@@ -126,7 +126,7 @@ public class GameManager : NetworkBehaviour
         Debug.Log("GameStart");
     }
 
-    private GameObject[] GetSpawnsFor(TeamColor team)
+    public GameObject[] GetSpawnsFor(TeamColor team)
     {
         switch (team)
         {

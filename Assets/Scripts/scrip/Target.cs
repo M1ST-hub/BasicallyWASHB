@@ -9,8 +9,13 @@ public class Target : NetworkBehaviour
     public HealthBar healthBar; // The HUD bar. Only your own player drives it.
     public int maxHealth = 100; // Maximum health
     public GameManager gm;
-    public GameMode currentGameMode;
-    public TeamColor currentTeamColor;
+    public GameMode currentGameMode; // Read-only mirror of GameModeNet so you can watch it in the Inspector
+    public TeamColor currentTeamColor; // Read-only mirror of TeamColorNet so you can watch it in the Inspector
+
+    // Set by the host when the match starts and synced to every player.
+    // (These used to be plain fields, so only the host ever saw the real values.)
+    public NetworkVariable<GameMode> GameModeNet = new NetworkVariable<GameMode>(GameMode.TeamDeathmatch);
+    public NetworkVariable<TeamColor> TeamColorNet = new NetworkVariable<TeamColor>(TeamColor.Red);
 
     // The host is the only one that changes this; it syncs to every player automatically.
     // (Before, every machine kept its own separate copy of each player's health.)
@@ -28,6 +33,8 @@ public class Target : NetworkBehaviour
             Health.Value = maxHealth;
 
         Health.OnValueChanged += OnHealthChanged;
+        GameModeNet.OnValueChanged += OnGameModeChanged;
+        TeamColorNet.OnValueChanged += OnTeamColorChanged;
 
         // Only your own player should drive the HUD health bar. Before, every player
         // on your screen grabbed the same bar, so it showed whoever got hit last.
@@ -43,11 +50,25 @@ public class Target : NetworkBehaviour
         }
 
         OnHealthChanged(Health.Value, Health.Value);
+        OnGameModeChanged(GameModeNet.Value, GameModeNet.Value);
+        OnTeamColorChanged(TeamColorNet.Value, TeamColorNet.Value);
     }
 
     public override void OnNetworkDespawn()
     {
         Health.OnValueChanged -= OnHealthChanged;
+        GameModeNet.OnValueChanged -= OnGameModeChanged;
+        TeamColorNet.OnValueChanged -= OnTeamColorChanged;
+    }
+
+    private void OnGameModeChanged(GameMode previous, GameMode current)
+    {
+        currentGameMode = current;
+    }
+
+    private void OnTeamColorChanged(TeamColor previous, TeamColor current)
+    {
+        currentTeamColor = current;
     }
 
     private void OnHealthChanged(int previous, int current)
@@ -114,11 +135,16 @@ public class Target : NetworkBehaviour
         // Only the server picks the respawn point, so everyone agrees on where it is.
         if (!IsServer) return;
 
-        // Safe spawn with a slight upward offset to ensure grounded check will work
-        Vector3 restartPosition = GameManager.Instance.endPoints[Random.Range(0, GameManager.Instance.endPoints.Length)].transform.position + Vector3.up * 1f;
-        player.GetComponent<Target>().TeleportRpc(restartPosition, Quaternion.identity);
+        // Respawn at one of this player's team spawns in the map.
+        // (endPoints is the lobby, used when the match ends, so it sent dead players back there.)
+        Target target = player.GetComponent<Target>();
+        GameObject[] spawns = GameManager.Instance.GetSpawnsFor(target.TeamColorNet.Value);
 
-        Debug.Log("Respawned");
+        // Safe spawn with a slight upward offset to ensure grounded check will work
+        Vector3 respawnPosition = spawns[Random.Range(0, spawns.Length)].transform.position + Vector3.up * 1f;
+        target.TeleportRpc(respawnPosition, Quaternion.identity);
+
+        Debug.Log($"[Damage] Respawned {player.name} at {target.TeamColorNet.Value} spawn {respawnPosition}");
     }
 
 
