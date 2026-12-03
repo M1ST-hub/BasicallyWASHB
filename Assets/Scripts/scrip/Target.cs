@@ -1,3 +1,4 @@
+using System.Collections;
 using Unity.Netcode;
 using Unity.Netcode.Components;
 using UnityEngine;
@@ -52,6 +53,38 @@ public class Target : NetworkBehaviour
         OnHealthChanged(Health.Value, Health.Value);
         OnGameModeChanged(GameModeNet.Value, GameModeNet.Value);
         OnTeamColorChanged(TeamColorNet.Value, TeamColorNet.Value);
+
+        StartCoroutine(MoveToLobbyNextFrame());
+    }
+
+    // Puts this player on one of the lobby points (GameManager.endPoints) when they join,
+    // instead of the fixed position saved in the player prefab.
+    private IEnumerator MoveToLobbyNextFrame()
+    {
+        yield return null; // wait one frame so the NetworkTransform is ready
+
+        NetworkTransform nt = GetComponent<NetworkTransform>();
+        bool controlsMovement = nt != null ? nt.CanCommitToTransform : IsServer;
+        if (!controlsMovement) yield break;
+
+        if (GameManager.Instance == null)
+        {
+            Debug.LogWarning("[Spawn] No GameManager in the scene, so the player stays at the prefab position.");
+            yield break;
+        }
+
+        GameObject[] points = GameManager.Instance.endPoints;
+        if (points == null || points.Length == 0)
+        {
+            Debug.LogWarning("[Spawn] GameManager has no End Points, so the player stays at the prefab position.");
+            yield break;
+        }
+
+        // Host -> first point, next player -> second, and so on (loops after the last point)
+        GameObject point = points[(int)(OwnerClientId % (ulong)points.Length)];
+        Vector3 position = point.transform.position + Vector3.up * 1f;
+        ApplyTeleport(position, Quaternion.identity);
+        Debug.Log($"[Spawn] Player {OwnerClientId} placed at lobby point {point.name} {position}");
     }
 
     public override void OnNetworkDespawn()
@@ -110,6 +143,13 @@ public class Target : NetworkBehaviour
         if (nt != null && !nt.CanCommitToTransform)
             return;
 
+        ApplyTeleport(position, rotation);
+    }
+
+    // Moves this player right now. Only call it on the side that controls the player's movement.
+    private void ApplyTeleport(Vector3 position, Quaternion rotation)
+    {
+        NetworkTransform nt = GetComponent<NetworkTransform>();
         Rigidbody rb = GetComponentInChildren<Rigidbody>();
         if (rb != null)
         {
