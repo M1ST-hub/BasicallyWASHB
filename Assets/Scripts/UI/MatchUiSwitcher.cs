@@ -81,7 +81,10 @@ public class MatchUiSwitcher : MonoBehaviour
 
         if (match)
         {
-            if (playMenu != null) playMenu.CloseInstantly();
+            // Hide the Play screen without switching it off: its Create / Join widgets must stay on
+            // until the session finishes joining, or their Joined Session event (which starts the
+            // pre-game timer) never fires.
+            if (playMenu != null) playMenu.HideForMatch();
             if (tabBar != null)
             {
                 if (tabBar.tabs != null)
@@ -93,6 +96,7 @@ public class MatchUiSwitcher : MonoBehaviour
         else
         {
             // On the very first frame the tab bar is already showing the menu, so leave it alone.
+            if (!firstTime && playMenu != null) playMenu.CloseInstantly(); // back to its normal closed state
             if (!firstTime && tabBar != null)
             {
                 tabBar.gameObject.SetActive(true);

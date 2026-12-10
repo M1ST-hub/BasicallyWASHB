@@ -110,6 +110,57 @@ public static class PlayMenuSetup
                   canvas.name + ". Save the scene to keep it.");
     }
 
+    // Removes "SetActive(false) on the Play panel" from every session widget's Joined Session event.
+    // MatchUiSwitcher already hides the Play panel when a match starts. Switching the panel off from inside
+    // Joined Session unregisters the other widgets while the package is still looping over them, which throws
+    // "Index was out of range" and stops Create Session's own Joined Session (the pre-game timer) from running.
+    [MenuItem("Tools/BasicallyWASHB/Fix Session Join Events")]
+    public static void FixSessionJoinEvents()
+    {
+        PlayMenu menu = Object.FindFirstObjectByType<PlayMenu>(FindObjectsInactive.Include);
+        GameObject playPanel = menu != null && menu.panel != null ? menu.panel.gameObject : null;
+        if (playPanel == null)
+        {
+            EditorUtility.DisplayDialog("Fix Session Join Events",
+                "Couldn't find the Play panel (the PlayMenu's Panel) in the open scene.", "OK");
+            return;
+        }
+
+        int removed = 0;
+        var touched = new System.Collections.Generic.List<string>();
+        foreach (MonoBehaviour mb in Object.FindObjectsByType<MonoBehaviour>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        {
+            if (mb == null) continue;
+            var so = new SerializedObject(mb);
+            SerializedProperty calls = so.FindProperty("JoinedSession.m_PersistentCalls.m_Calls");
+            if (calls == null || !calls.isArray) continue;
+
+            bool changed = false;
+            for (int i = calls.arraySize - 1; i >= 0; i--)
+            {
+                SerializedProperty call = calls.GetArrayElementAtIndex(i);
+                Object target = call.FindPropertyRelative("m_Target").objectReferenceValue;
+                string method = call.FindPropertyRelative("m_MethodName").stringValue;
+                bool arg = call.FindPropertyRelative("m_Arguments.m_BoolArgument").boolValue;
+                if (target == playPanel && method == "SetActive" && !arg)
+                {
+                    calls.DeleteArrayElementAtIndex(i);
+                    changed = true;
+                    removed++;
+                }
+            }
+            if (changed)
+            {
+                so.ApplyModifiedProperties(); // undoable
+                touched.Add(mb.gameObject.name);
+            }
+        }
+
+        if (removed > 0) EditorSceneManager.MarkSceneDirty(playPanel.scene);
+        Debug.Log("[PlayMenuSetup] Removed " + removed + " \"hide " + playPanel.name + "\" call(s) from Joined Session on: " +
+                  (touched.Count > 0 ? string.Join(", ", touched) : "nothing (already clean)") + ". Save the scene to keep it.");
+    }
+
     static Button FindButton(Transform parent, string name)
     {
         Transform t = parent.Find(name);

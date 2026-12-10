@@ -112,7 +112,28 @@ public class PlayMenu : MonoBehaviour
         else Open();
     }
 
-    /// <summary>Closes the panel right away with no fade (used when a match starts).</summary>
+    /// <summary>
+    /// Hides the panel right away when a match starts, but keeps it switched on.
+    /// The session widgets inside it (Create / Join) only fire their Joined Session event while
+    /// they are switched on, and that event starts the pre-game timer, so they must stay on.
+    /// </summary>
+    public void HideForMatch()
+    {
+        if (fadeRoutine != null)
+        {
+            StopCoroutine(fadeRoutine);
+            fadeRoutine = null;
+        }
+        if (IsOpen && tabBar != null) tabBar.allowKeyboardAndGamepad = tabKeysWereOn;
+        IsOpen = false;
+        if (panel == null) return;
+        panel.alpha = 0f;
+        panel.interactable = false;
+        panel.blocksRaycasts = false;
+        panel.transform.localScale = Vector3.one;
+    }
+
+    /// <summary>Closes the panel right away with no fade and switches it off.</summary>
     public void CloseInstantly()
     {
         if (fadeRoutine != null)
