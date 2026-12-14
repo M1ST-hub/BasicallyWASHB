@@ -107,6 +107,14 @@ public class PlayerMovement : NetworkBehaviour
         SpeedControl();
     }
 
+    // Draws a line in the Scene view to visualize the player's forward direction
+    void OnDrawGizmosSelected()
+    {
+        // Draw a red line from the player's position in the direction they are facing
+        Gizmos.color = Color.red;
+        Gizmos.DrawLine(transform.position, transform.position * 500f);
+    }
+
     private void MyInput()
     {
         horizontalInput = Input.GetAxisRaw("Horizontal");
